@@ -1,0 +1,9 @@
+{
+  "name": "Abu Lentera",
+  "short_name": "Abu Lentera",
+  "start_url": "./?v=4",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#160d0b",
+  "theme_color": "#160d0b"
+}

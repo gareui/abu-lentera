@@ -12,7 +12,7 @@ function rollItem(level=1,forceRarity){const r=Math.random();const rarity=forceR
 function itemPower(it){return Object.values(it.stats).reduce((s,v)=>s+v,0)+(it.gem?18:0)}
 // ---------- State ----------
 const S={zone:'town',time:0,started:false,gold:40,potions:3,kills:0,bossDead:false,shake:0,hitstop:0};
-const P={x:4,y:9,hp:140,maxhp:140,mp:70,maxmp:70,level:1,xp:0,xpNext:60,seq:9,digestion:0,madness:0,vision:0,dir:1,face:{x:1,y:0},atkCd:0,cds:{skill1:0,skill2:0,skill3:0,skill4:0},shield:0,invuln:0,passives:{},moveTarget:null,anim:0};
+const P={x:4,y:9,hp:140,maxhp:140,mp:70,maxmp:70,level:1,xp:0,xpNext:60,seq:9,digestion:0,madness:0,vision:0,dir:1,face:{x:1,y:0},atkCd:0,cds:{skill1:0,skill2:0,skill3:0,skill4:0},shield:0,invuln:0,passives:{},anim:0};
 let equip={senjata:rollItem(1,'normal'),perisai:rollItem(1,'normal')}, bag=[], stash=[];
 let enemies=[],drops=[],particles=[],floaters=[],telegraphs=[],projectiles=[],fires=[],traps=[];
 let walls=new Set(), mapW=20,mapH=20, decor=[];
@@ -73,12 +73,16 @@ function gainXP(n){P.xp+=n;P.digestion=clamp(P.digestion+n*.22,0,100);if(P.diges
 const keys={},joy={x:0,y:0,id:null};
 addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key===' ')attack();if(e.key==='1')skill(1);if(e.key==='2')skill(2);if(e.key==='3')skill(3);if(e.key.toLowerCase()==='r')potion();if(e.key.toLowerCase()==='i')inventoryPanel();if(e.key.toLowerCase()==='e')interact()});
 addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
-document.querySelectorAll('#actions button').forEach(b=>b.addEventListener('pointerdown',e=>{e.preventDefault();const a=b.dataset.act;a==='attack'?attack():a==='potion'?potion():skill(+a.slice(-1))}));
-const joyEl=$('joy'),knob=$('joyknob');
-function joyMove(e){const r=joyEl.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;let dx=e.clientX-cx,dy=e.clientY-cy;const m=Math.hypot(dx,dy),max=r.width/2-8;if(m>max){dx*=max/m;dy*=max/m}joy.x=dx/max;joy.y=dy/max;knob.style.transform=`translate(${dx}px,${dy}px)`}
-joyEl.addEventListener('pointerdown',e=>{joy.id=e.pointerId;joyEl.setPointerCapture(e.pointerId);joyMove(e)});joyEl.addEventListener('pointermove',e=>{if(e.pointerId===joy.id)joyMove(e)});const joyEnd=()=>{joy.id=null;joy.x=joy.y=0;knob.style.transform=''};joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
-cv.addEventListener('pointerdown',e=>{const w=screenToWorld(e.clientX,e.clientY);const eNear=enemies.find(en=>!en.dead&&Math.hypot(en.x-w.x,en.y-w.y)<.8);if(eNear&&dist(P,eNear)<2.2)attack();else P.moveTarget=w});
-$('invBtn').onclick=()=>inventoryPanel();$('charBtn').onclick=()=>charPanel();$('interactBtn').onclick=()=>interact();
+document.querySelectorAll('#actions button,#interactBtn').forEach(b=>{b.addEventListener('pointerdown',e=>{e.preventDefault();b.classList.add('pressed');if(b.id==='interactBtn')return interact();const a=b.dataset.act;a==='attack'?attack():a==='potion'?potion():skill(+a.slice(-1))});['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,()=>b.classList.remove('pressed')))});
+const joyEl=$('joy'),knob=$('joyknob'),joyZone=$('joyZone');let joyCx=0,joyCy=0;
+function joyMove(e){let dx=e.clientX-joyCx,dy=e.clientY-joyCy;const m=Math.hypot(dx,dy),max=46;if(m>max){dx*=max/m;dy*=max/m}const dead=6;joy.x=Math.abs(dx)<dead?0:dx/max;joy.y=Math.abs(dy)<dead?0:dy/max;knob.style.transform=`translate(${dx}px,${dy}px)`}
+joyZone.addEventListener('pointerdown',e=>{if(joy.id!==null)return;e.preventDefault();joy.id=e.pointerId;joyZone.setPointerCapture(e.pointerId);joyCx=e.clientX;joyCy=e.clientY;joyEl.style.left=(joyCx-56)+'px';joyEl.style.top=(joyCy-56)+'px';joyEl.style.bottom='auto';joyEl.classList.add('active');joyMove(e)});
+joyZone.addEventListener('pointermove',e=>{if(e.pointerId===joy.id)joyMove(e)});
+const joyEnd=e=>{if(e.pointerId!==joy.id)return;joy.id=null;joy.x=joy.y=0;knob.style.transform='';joyEl.classList.remove('active');joyEl.style.left='';joyEl.style.top='';joyEl.style.bottom=''};
+joyZone.addEventListener('pointerup',joyEnd);joyZone.addEventListener('pointercancel',joyEnd);
+// v4: lantai tidak bisa disentuh untuk jalan — gerak hanya analog kiri / WASD PC.
+cv.addEventListener('pointerdown',e=>e.preventDefault());
+$('invBtn').onclick=()=>inventoryPanel();$('charBtn').onclick=()=>charPanel();
 function interactTarget(){if(S.zone==='town'){if(Math.hypot(P.x-6,P.y-5)<2)return{type:'smith',label:'⛺'};if(Math.hypot(P.x-13,P.y-5)<2)return{type:'pasar',label:'🌿'};if(Math.hypot(P.x-10,P.y-13)<2)return{type:'apoteker',label:'⚗'};if(P.x>17.2&&Math.abs(P.y-9)<2)return{type:'dungeon',label:'➤'}}
  else{if(P.x<2.2&&Math.abs(P.y-2.2)<3||S.bossDead&&P.x<3)return{type:'town',label:'⌂'};const d=drops.find(d=>dist(P,d)<1.2);if(d)return{type:'drop',label:'✦',drop:d}}return null}
 function interact(){const t=interactTarget();if(!t)return;if(t.type==='smith')blackthornPanel();if(t.type==='pasar')smithPanel();if(t.type==='apoteker')apotekerPanel();if(t.type==='dungeon')buildDungeon();if(t.type==='town')buildTown();
@@ -167,11 +171,10 @@ function updateHUD(){$('gold').textContent='✦ '+S.gold;$('lvl').textContent='S
  const boss=enemies.find(e=>e.boss&&!e.dead);if(boss&&dist(P,boss)<9){$('bossbar').classList.remove('hidden');$('bossfill').style.width=clamp(boss.hp/boss.maxhp*100,0,100)+'%'}else if(!boss)$('bossbar').classList.add('hidden')}
 // ---------- Update ----------
 function moveEntity(e,dx,dy,dt){const nx=e.x+dx*dt,ny=e.y+dy*dt;if(!solid(nx,e.y))e.x=nx;if(!solid(e.x,ny))e.y=ny}
-function update(dt){if(!S.started)return;S.time+=dt;if(S.hitstop>0){S.hitstop-=dt;return}S.shake=Math.max(0,S.shake-dt);
+function update(dt){if(!S.started||S.portrait)return;S.time+=dt;if(S.hitstop>0){S.hitstop-=dt;return}S.shake=Math.max(0,S.shake-dt);
  P.atkCd=Math.max(0,P.atkCd-dt);P.invuln=Math.max(0,P.invuln-dt);for(const k in P.cds)P.cds[k]=Math.max(0,P.cds[k]-dt);P.mp=clamp(P.mp+dt*4.5,0,P.maxmp);P.madness=clamp(P.madness-dt*(S.zone==='town'?4:1.1),0,100);P.vision=Math.max(0,P.vision-dt);P.hp=clamp(P.hp+dt*.7,0,P.maxhp);
  let mx=(keys.d?1:0)-(keys.a?1:0),my=(keys.s?1:0)-(keys.w?1:0);
  if(joy.x||joy.y){mx=joy.x+joy.y;my=joy.y-joy.x} // screen joystick -> iso world
- if(P.moveTarget&&!mx&&!my){const dx=P.moveTarget.x-P.x,dy=P.moveTarget.y-P.y;if(Math.hypot(dx,dy)<.25)P.moveTarget=null;else{mx=dx;my=dy}}
  const m=Math.hypot(mx,my);if(m>.1){mx/=m;my/=m;P.face={x:mx,y:my};const sp=4.3*(1+stats().speed/100);moveEntity(P,mx*sp,my*sp,dt)}
  if(S.zone==='town'&&P.x>18.2&&Math.abs(P.y-9)<1.6)buildDungeon();
  for(const e of enemies){if(e.dead)continue;if(e.burn>0){e.burn-=dt;e.hp-=dt*14;if(e.hp<=0){killEnemy(e);continue}}e.flash=Math.max(0,e.flash-dt);e.cd-=dt;const d=dist(P,e);
@@ -191,6 +194,8 @@ let last=performance.now();function loop(now){const dt=Math.min(.05,(now-last)/1
 function save(){try{localStorage.setItem('abu-lentera-v3',JSON.stringify({gold:S.gold,potions:S.potions,kills:S.kills,level:P.level,xp:P.xp,xpNext:P.xpNext,seq:P.seq,digestion:P.digestion,madness:P.madness,passives:P.passives,equip,bag,stash}))}catch(e){}}
 function load(){try{const d=JSON.parse(localStorage.getItem('abu-lentera-v3')||localStorage.getItem('abu-lentera-v2')||localStorage.getItem('abu-lentera-v1'));if(!d)return;Object.assign(S,{gold:d.gold??40,potions:d.potions??3,kills:d.kills||0});Object.assign(P,{level:d.level||1,xp:d.xp||0,xpNext:d.xpNext||60,seq:d.seq||9,digestion:d.digestion||0,madness:d.madness||0,passives:d.passives||{}});equip=d.equip||equip;bag=d.bag||[];stash=d.stash||[]}catch(e){}}
 load();refreshMax();P.hp=P.maxhp;P.mp=P.maxmp;buildTown();
-$('startBtn').onclick=()=>{$('title').style.display='none';S.started=true;toast('⛺ Perkemahan · Reruntuhan Tudor di timur')};
-window.__abu={P,S,get enemies(){return enemies},get fires(){return fires},get traps(){return traps},buildDungeon,buildTown,gainXP,skill};requestAnimationFrame(loop);
+function checkOrientation(){const portrait=innerHeight>innerWidth;S.portrait=portrait;$('rotateGate').classList.toggle('hidden',!portrait);if(portrait){joy.x=joy.y=0;joy.id=null}}
+addEventListener('resize',checkOrientation);addEventListener('orientationchange',()=>setTimeout(checkOrientation,80));checkOrientation();
+$('startBtn').onclick=async()=>{try{if(document.documentElement.requestFullscreen&&matchMedia('(pointer:coarse)').matches)await document.documentElement.requestFullscreen()}catch(e){}try{await screen.orientation?.lock?.('landscape')}catch(e){}$('title').style.display='none';S.started=true;checkOrientation();toast('⛺ Perkemahan · Reruntuhan Tudor di timur')};
+window.__abu={P,S,joy,get enemies(){return enemies},get fires(){return fires},get traps(){return traps},buildDungeon,buildTown,gainXP,skill};requestAnimationFrame(loop);
 if(typeof module!=='undefined')module.exports={rollItem,itemPower,SLOTS,AFFIX};
