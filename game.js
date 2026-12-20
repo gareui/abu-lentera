@@ -1,0 +1,176 @@
+'use strict';
+const $=id=>document.getElementById(id), cv=$('game'), ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1;function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}addEventListener('resize',resize);resize();
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y), rnd=(a,b)=>a+Math.random()*(b-a), irnd=(a,b)=>Math.floor(rnd(a,b+1)), pick=a=>a[Math.floor(Math.random()*a.length)];
+// ---------- Loot logic (tested) ----------
+const SLOTS=['senjata','perisai','helm','zirah','sepatu','cincin'];
+const BASE={senjata:{icon:'⚔',name:'Pedang Abu',dmg:12},perisai:{icon:'🛡',name:'Perisai Lentera',armor:8},helm:{icon:'⛑',name:'Helm Kabut',armor:4},zirah:{icon:'🥋',name:'Zirah Senja',armor:10},sepatu:{icon:'🥾',name:'Sepatu Rawa',speed:4},cincin:{icon:'💍',name:'Cincin Bara',crit:3}};
+const AFFIX=[['dmg','Damage',4,14],['crit','Crit %',2,9],['life','Nyawa',10,45],['armor','Armor',3,14],['resist','Resist %',3,12],['speed','Gerak %',2,8],['haste','Haste %',3,12],['mana','Mana',8,30]];
+function rollItem(level=1,forceRarity){const r=Math.random();const rarity=forceRarity||(r<.04?'unique':r<.24?'rare':r<.62?'magic':'normal');const slot=pick(SLOTS),base=BASE[slot];const n=rarity==='normal'?0:rarity==='magic'?irnd(1,2):rarity==='rare'?irnd(3,4):4;const pool=[...AFFIX],affixes=[];for(let i=0;i<n;i++){const a=pool.splice(irnd(0,pool.length-1),1)[0];affixes.push({key:a[0],label:a[1],value:Math.round(rnd(a[2],a[3])*(1+level*.12))})}
+ const stats={};for(const[k,v]of Object.entries(base))if(typeof v==='number')stats[k]=Math.round(v*(1+level*.15)*(rarity==='unique'?1.7:rarity==='rare'?1.3:1));for(const a of affixes)stats[a.key]=(stats[a.key]||0)+a.value;
+ return{id:Date.now()+Math.random(),slot,icon:base.icon,name:(rarity==='unique'?'Mahkota Abu ':'')+base.name,rarity,level,stats,affixes,sockets:rarity==='rare'||rarity==='unique'?1:0,gem:null,value:Math.round(8+level*5+affixes.length*14+(rarity==='unique'?120:0))}}
+function itemPower(it){return Object.values(it.stats).reduce((s,v)=>s+v,0)+(it.gem?18:0)}
+// ---------- State ----------
+const S={zone:'town',time:0,started:false,gold:40,potions:3,kills:0,bossDead:false,shake:0,hitstop:0};
+const P={x:4,y:9,hp:140,maxhp:140,mp:60,maxmp:60,level:1,xp:0,xpNext:60,dir:1,face:{x:1,y:0},atkCd:0,cds:{skill1:0,skill2:0,skill3:0},shield:0,invuln:0,passives:{},moveTarget:null,anim:0};
+let equip={senjata:rollItem(1,'normal'),perisai:rollItem(1,'normal')}, bag=[], stash=[];
+let enemies=[],drops=[],particles=[],floaters=[],telegraphs=[],projectiles=[];
+let walls=new Set(), mapW=20,mapH=20, decor=[];
+const key=(x,y)=>x+','+y, solid=(x,y)=>x<0||y<0||x>=mapW||y>=mapH||walls.has(key(Math.floor(x),Math.floor(y)));
+function stats(){const st={dmg:10,crit:5,life:0,armor:0,resist:0,speed:0,haste:0,mana:0};for(const it of Object.values(equip)){if(!it)continue;for(const[k,v]of Object.entries(it.stats))st[k]=(st[k]||0)+v;if(it.gem)st[it.gem.key]=(st[it.gem.key]||0)+it.gem.value}
+ st.dmg+=P.level*2+(P.passives.kuat||0)*6;st.life+=(P.passives.nyawa||0)*35;st.crit+=(P.passives.kritis||0)*6;st.haste+=(P.passives.cepat||0)*10;st.armor+=(P.passives.baja||0)*8;return st}
+function refreshMax(){const st=stats(),oh=P.maxhp,om=P.maxmp;P.maxhp=140+st.life+(P.level-1)*14;P.maxmp=60+st.mana+(P.level-1)*5;P.hp=clamp(P.hp+(P.maxhp-oh),1,P.maxhp);P.mp=clamp(P.mp+(P.maxmp-om),0,P.maxmp)}
+// ---------- Maps ----------
+function buildTown(){S.zone='town';mapW=20;mapH=18;walls=new Set();decor=[];enemies=[];drops=[];telegraphs=[];projectiles=[];
+ for(let x=0;x<mapW;x++){walls.add(key(x,0));walls.add(key(x,mapH-1))}for(let y=0;y<mapH;y++){walls.add(key(0,y));walls.add(key(mapW-1,y))}
+ [[3,3],[4,3],[3,4],[15,3],[16,3],[15,4],[8,14],[9,14]].forEach(([x,y])=>walls.add(key(x,y)));
+ for(let i=0;i<26;i++)decor.push({x:rnd(1,19),y:rnd(1,17),t:pick(['lamp','tree','stone','grass'])});
+ P.x=4;P.y=9;$('zone').textContent='KOTA ABU';$('objective').textContent='⚒ pandai besi · gerbang timur → dungeon';$('bossbar').classList.add('hidden');toast('Kota Abu — aman')}
+function buildDungeon(){S.zone='dungeon';mapW=30;mapH=30;walls=new Set();decor=[];enemies=[];drops=[];telegraphs=[];projectiles=[];
+ for(let x=0;x<mapW;x++)for(let y=0;y<mapH;y++)walls.add(key(x,y));
+ const rooms=[];let tries=0;while(rooms.length<8&&tries++<300){const w=irnd(4,7),h=irnd(4,6),x=irnd(1,mapW-w-1),y=irnd(1,mapH-h-1);if(rooms.some(r=>x<r.x+r.w+1&&x+w+1>r.x&&y<r.y+r.h+1&&y+h+1>r.y))continue;rooms.push({x,y,w,h,cx:x+w/2,cy:y+h/2})}
+ rooms.sort((a,b)=>(a.cx+a.cy)-(b.cx+b.cy));
+ for(const r of rooms)for(let x=r.x;x<r.x+r.w;x++)for(let y=r.y;y<r.y+r.h;y++)walls.delete(key(x,y));
+ for(let i=1;i<rooms.length;i++){let{x,y}={x:Math.floor(rooms[i-1].cx),y:Math.floor(rooms[i-1].cy)};const tx=Math.floor(rooms[i].cx),ty=Math.floor(rooms[i].cy);while(x!==tx){walls.delete(key(x,y));x+=Math.sign(tx-x)}while(y!==ty){walls.delete(key(x,y));y+=Math.sign(ty-y)}walls.delete(key(x,y))}
+ P.x=rooms[0].cx;P.y=rooms[0].cy;
+ rooms.slice(1,-1).forEach((r,i)=>{const n=irnd(3,5);for(let j=0;j<n;j++)spawnEnemy(r.cx+rnd(-1.5,1.5),r.cy+rnd(-1.5,1.5),i>=rooms.length-4)}); 
+ const br=rooms[rooms.length-1];spawnBoss(br.cx,br.cy);
+ for(let i=0;i<40;i++){const x=irnd(1,mapW-2),y=irnd(1,mapH-2);if(!solid(x,y))decor.push({x,y,t:pick(['bone','stone','lamp'])})}
+ $('zone').textContent='RUANG ABU';$('objective').textContent='☠ bunuh Raja Abu di ujung dungeon';toast('Ruang Abu — hati-hati')}
+function spawnEnemy(x,y,elite=false){const types=[{n:'Husk',hp:55,dmg:9,sp:1.55,c:'#8b7fa8',icon:'👁'},{n:'Ghoul',hp:42,dmg:12,sp:2.15,c:'#7fae7a',icon:'🦴'},{n:'Cultist',hp:48,dmg:11,sp:1.35,c:'#a86bb8',icon:'🔮',ranged:true}];const t=pick(types);const af=elite?pick(['Cepat','Berduri','Membara','Keras']):null;
+ enemies.push({x,y,...t,maxhp:t.hp*(elite?3.2:1)*(1+P.level*.12),hp:t.hp*(elite?3.2:1)*(1+P.level*.12),dmg:t.dmg*(elite?1.6:1),sp:t.sp*(af==='Cepat'?1.45:1),elite,af,cd:rnd(.2,1),flash:0,anim:rnd(0,6)})}
+function spawnBoss(x,y){enemies.push({x,y,n:'Raja Abu',hp:950,maxhp:950,dmg:24,sp:1.25,c:'#5a3d7a',icon:'♛',boss:true,elite:true,af:'Raja',cd:1,flash:0,anim:0,phase:1,special:4})}
+// ---------- Combat ----------
+function toast(t){const e=$('toast');e.textContent=t;e.style.opacity=1;clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.opacity=0,1800)}
+function floater(x,y,text,c='#fff'){floaters.push({x,y,text,c,t:0})}
+function burst(x,y,c,n=10){for(let i=0;i<n;i++)particles.push({x,y,vx:rnd(-2,2),vy:rnd(-2,2),t:0,life:rnd(.25,.6),c})}
+function hurtEnemy(e,mult=1,knock=0){const st=stats();const crit=Math.random()*100<st.crit;let dmg=Math.round(st.dmg*mult*rnd(.85,1.15)*(crit?1.8:1));e.hp-=dmg;e.flash=.12;floater(e.x,e.y-.7,(crit?dmg+'!':dmg),crit?'#ffe36e':'#fff');burst(e.x,e.y,crit?'#ffe36e':'#ff8a6b',crit?14:7);S.hitstop=crit?.045:.02;
+ if(knock){const d=Math.max(.1,dist(P,e));e.x+=(e.x-P.x)/d*knock;e.y+=(e.y-P.y)/d*knock;if(solid(e.x,e.y)){e.x-=(e.x-P.x)/d*knock;e.y-=(e.y-P.y)/d*knock}}
+ if(e.af==='Berduri')damagePlayer(4,true);
+ if(e.hp<=0)killEnemy(e)}
+function killEnemy(e){e.dead=true;S.kills++;burst(e.x,e.y,'#c9b8ff',e.boss?60:18);gainXP(e.boss?160:e.elite?55:18);S.gold+=e.boss?150:e.elite?irnd(18,35):irnd(2,9);
+ const chance=e.boss?1:e.elite?.9:.22;if(Math.random()<chance)drops.push({x:e.x+rnd(-.4,.4),y:e.y+rnd(-.4,.4),item:rollItem(P.level+(e.elite?1:0),e.boss?'unique':undefined)});
+ if(Math.random()<.16)drops.push({x:e.x,y:e.y,gem:pick([{key:'dmg',label:'Permata Bara +8 Damage',value:8,icon:'🔶'},{key:'life',label:'Permata Darah +30 Nyawa',value:30,icon:'🔴'},{key:'crit',label:'Permata Mata +6 Crit',value:6,icon:'🟣'}])});
+ if(e.boss){S.bossDead=true;$('bossbar').classList.add('hidden');toast('♛ Raja Abu tumbang! Gerbang pulang terbuka');$('objective').textContent='✦ ambil loot · gerbang barat → kota'}save()}
+function damagePlayer(amount,ignore=false){if(P.invuln>0||S.zone==='town')return;const st=stats();let dmg=Math.max(1,Math.round(amount*(1-clamp(st.armor,0,60)/130)*(ignore?1:1-clamp(st.resist,0,60)/100)));if(P.shield>0){const absorbed=Math.min(P.shield,dmg);P.shield-=absorbed;dmg-=absorbed}
+ P.hp-=dmg;P.invuln=.35;S.shake=.18;floater(P.x,P.y-.9,'-'+dmg,'#ff8a7a');burst(P.x,P.y,'#ff6b5e',8);if(P.hp<=0){P.hp=Math.round(P.maxhp*.55);S.gold=Math.max(0,S.gold-30);toast('◆ Lentera menyalakanmu lagi · -30 ✦');buildTown()}}
+function nearestEnemy(range=3){let best=null,bd=range;for(const e of enemies){if(e.dead)continue;const d=dist(P,e);if(d<bd){bd=d;best=e}}return best}
+function attack(){if(P.atkCd>0)return;const st=stats();P.atkCd=.42/(1+st.haste/100);const e=nearestEnemy(2.1);P.anim=.22;if(e){P.face={x:e.x-P.x,y:e.y-P.y};hurtEnemy(e,1,.18)}else burst(P.x+P.face.x*.5,P.y+P.face.y*.5,'#ffc45e',3)}
+function skill(n){if(P.cds['skill'+n]>0)return;const st=stats();
+ if(n===1){if(P.mp<12)return toast('Mana kurang');P.mp-=12;P.cds.skill1=4;const e=nearestEnemy(5);const tx=e?e.x:P.x+P.face.x*3,ty=e?e.y:P.y+P.face.y*3;burst(P.x,P.y,'#7dd7ff',16);if(!solid(tx,ty)){P.x=tx;P.y=ty}P.invuln=.4;enemies.filter(e=>!e.dead&&dist(P,e)<1.7).forEach(e=>hurtEnemy(e,1.5,.3));toast('⚡ Tebasan Kilat')}
+ if(n===2){if(P.mp<20)return toast('Mana kurang');P.mp-=20;P.cds.skill2=7;burst(P.x,P.y,'#ffc45e',42);S.shake=.25;enemies.filter(e=>!e.dead&&dist(P,e)<3).forEach(e=>hurtEnemy(e,2.2,.55));toast('✦ Nova Lentera')}
+ if(n===3){if(P.mp<16)return toast('Mana kurang');P.mp-=16;P.cds.skill3=10;P.shield=45+P.level*8;P.hp=clamp(P.hp+18,0,P.maxhp);burst(P.x,P.y,'#7dffd4',24);toast('🛡 Perisai Senja')}}
+function potion(){if(S.potions<=0)return toast('Potion habis — beli di pandai besi');if(P.hp>=P.maxhp)return;S.potions--;P.hp=clamp(P.hp+P.maxhp*.45,0,P.maxhp);burst(P.x,P.y,'#ff8ab0',18);toast('🧪 +45% HP')}
+function gainXP(n){P.xp+=n;while(P.xp>=P.xpNext){P.xp-=P.xpNext;P.level++;P.xpNext=Math.round(P.xpNext*1.45);refreshMax();P.hp=P.maxhp;P.mp=P.maxmp;setTimeout(levelPanel,350);toast('◆ Level '+P.level)}}
+// ---------- Input ----------
+const keys={},joy={x:0,y:0,id:null};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key===' ')attack();if(e.key==='1')skill(1);if(e.key==='2')skill(2);if(e.key==='3')skill(3);if(e.key.toLowerCase()==='r')potion();if(e.key.toLowerCase()==='i')inventoryPanel();if(e.key.toLowerCase()==='e')interact()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+document.querySelectorAll('#actions button').forEach(b=>b.addEventListener('pointerdown',e=>{e.preventDefault();const a=b.dataset.act;a==='attack'?attack():a==='potion'?potion():skill(+a.slice(-1))}));
+const joyEl=$('joy'),knob=$('joyknob');
+function joyMove(e){const r=joyEl.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;let dx=e.clientX-cx,dy=e.clientY-cy;const m=Math.hypot(dx,dy),max=r.width/2-8;if(m>max){dx*=max/m;dy*=max/m}joy.x=dx/max;joy.y=dy/max;knob.style.transform=`translate(${dx}px,${dy}px)`}
+joyEl.addEventListener('pointerdown',e=>{joy.id=e.pointerId;joyEl.setPointerCapture(e.pointerId);joyMove(e)});joyEl.addEventListener('pointermove',e=>{if(e.pointerId===joy.id)joyMove(e)});const joyEnd=()=>{joy.id=null;joy.x=joy.y=0;knob.style.transform=''};joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
+cv.addEventListener('pointerdown',e=>{const w=screenToWorld(e.clientX,e.clientY);const eNear=enemies.find(en=>!en.dead&&Math.hypot(en.x-w.x,en.y-w.y)<.8);if(eNear&&dist(P,eNear)<2.2)attack();else P.moveTarget=w});
+$('invBtn').onclick=()=>inventoryPanel();$('charBtn').onclick=()=>charPanel();$('interactBtn').onclick=()=>interact();
+function interactTarget(){if(S.zone==='town'){if(Math.hypot(P.x-6,P.y-5)<2)return{type:'smith',label:'⚒'};if(Math.hypot(P.x-13,P.y-5)<2)return{type:'stash',label:'📦'};if(P.x>17.2&&Math.abs(P.y-9)<2)return{type:'dungeon',label:'➤'}}
+ else{if(P.x<2.2&&Math.abs(P.y-2.2)<3||S.bossDead&&P.x<3)return{type:'town',label:'⌂'};const d=drops.find(d=>dist(P,d)<1.2);if(d)return{type:'drop',label:'✦',drop:d}}return null}
+function interact(){const t=interactTarget();if(!t)return;if(t.type==='smith')smithPanel();if(t.type==='stash')inventoryPanel(true);if(t.type==='dungeon')buildDungeon();if(t.type==='town')buildTown();
+ if(t.type==='drop'){const d=t.drop;drops.splice(drops.indexOf(d),1);if(d.gem){bag.push({gemItem:d.gem,id:Math.random(),name:d.gem.label,icon:d.gem.icon,rarity:'magic',slot:'permata',stats:{},affixes:[],value:25});toast(d.gem.icon+' '+d.gem.label)}else{bag.push(d.item);toast(d.item.icon+' '+d.item.name+' · '+d.item.rarity)}save()}}
+// ---------- Panels ----------
+function showPanel(html){const p=$('panel');p.innerHTML=`<div class="sheet">${html}</div>`;p.classList.remove('hidden');p.onclick=e=>{if(e.target===p)closePanel()}}
+function closePanel(){$('panel').classList.add('hidden')}
+function statText(it){if(it.gemItem)return it.gemItem.label;const names={dmg:'Damage',crit:'Crit %',life:'Nyawa',armor:'Armor',resist:'Resist %',speed:'Gerak %',haste:'Haste %',mana:'Mana'};return Object.entries(it.stats).map(([k,v])=>`+${v} ${names[k]||k}`).join('<br>')+(it.sockets?`<br>◈ socket ${it.gem?it.gem.icon+' '+it.gem.label:'kosong'}`:'')}
+function itemCard(it,i,ctx){const cur=equip[it.slot];const delta=cur?itemPower(it)-itemPower(cur):itemPower(it);return`<div class="item ${it.rarity}" data-i="${i}" data-ctx="${ctx}"><b>${it.icon} ${it.name}</b><small>${it.rarity} · ${it.slot}${cur&&ctx==='bag'?` · <span style="color:${delta>=0?'#7dffd4':'#ff8a7a'}">${delta>=0?'+':''}${delta}</span>`:''}<br>${statText(it)}<br>✦ ${it.value}</small></div>`}
+function inventoryPanel(stashMode=false){let sel=null;const render=()=>{showPanel(`<h2>🎒 TAS ${stashMode?'· 📦 PETI':''}</h2><small>Tap item → pasang / jual / simpan. Permata: tap permata lalu item bersocket.</small>
+ <h3>Terpasang</h3><div class="grid">${Object.values(equip).filter(Boolean).map((it,i)=>itemCard(it,i,'equip')).join('')||'<small>kosong</small>'}</div>
+ <h3>Tas (${bag.length})</h3><div class="grid">${bag.map((it,i)=>itemCard(it,i,'bag')).join('')||'<small>kosong — cari loot di dungeon</small>'}</div>
+ ${stashMode?`<h3>Peti (${stash.length})</h3><div class="grid">${stash.map((it,i)=>itemCard(it,i,'stash')).join('')||'<small>kosong</small>'}</div>`:''}
+ <div class="row">${sel?`<button id="useBtn">${sel.ctx==='bag'?(sel.it.gemItem?'Pilih item bersocket':'⚔ Pasang'):sel.ctx==='stash'?'Ambil':'Lepas'}</button><button id="sellBtn" class="ghost">Jual ✦${sel.it.value}</button>${stashMode&&sel.ctx==='bag'?'<button id="stashBtn" class="ghost">📦 Simpan</button>':''}`:''}<button id="closeBtn" class="ghost">✕ Tutup</button></div>`);
+ document.querySelectorAll('.item').forEach(el=>el.onclick=()=>{const ctx=el.dataset.ctx,i=+el.dataset.i;const it=ctx==='bag'?bag[i]:ctx==='stash'?stash[i]:Object.values(equip).filter(Boolean)[i];
+   if(sel&&sel.it.gemItem&&it.sockets&&!it.gem){it.gem=sel.it.gemItem;bag.splice(bag.indexOf(sel.it),1);sel=null;toast('◈ Permata terpasang');refreshMax();save();render();return}
+   sel={it,ctx,i};render()});
+ $('closeBtn').onclick=closePanel;
+ if(sel){$('useBtn').onclick=()=>{if(sel.ctx==='bag'&&!sel.it.gemItem){const old=equip[sel.it.slot];equip[sel.it.slot]=sel.it;bag.splice(bag.indexOf(sel.it),1);if(old)bag.push(old);toast('⚔ '+sel.it.name)}else if(sel.ctx==='stash'){bag.push(sel.it);stash.splice(stash.indexOf(sel.it),1)}else if(sel.ctx==='equip'){bag.push(sel.it);delete equip[sel.it.slot]}sel=null;refreshMax();save();render()};
+  $('sellBtn').onclick=()=>{S.gold+=sel.it.value;const arr=sel.ctx==='bag'?bag:sel.ctx==='stash'?stash:null;if(arr)arr.splice(arr.indexOf(sel.it),1);else delete equip[sel.it.slot];sel=null;refreshMax();save();render()};
+  const sb=$('stashBtn');if(sb)sb.onclick=()=>{stash.push(sel.it);bag.splice(bag.indexOf(sel.it),1);sel=null;save();render()}}};render()}
+function smithPanel(){const stock=[rollItem(P.level),rollItem(P.level),rollItem(P.level+1)];const render=()=>showPanel(`<h2>⚒ PANDAI BESI</h2><small>✦ ${S.gold} · 🧪 ${S.potions}</small><div class="grid">${stock.map((it,i)=>itemCard(it,i,'shop')).join('')}</div>
+ <div class="row"><button id="buyPot">🧪 Potion ✦25</button><button id="heal">♥ Sembuh ✦20</button><button id="closeBtn" class="ghost">✕</button></div>`);
+ render();document.querySelectorAll('.item').forEach(el=>el.onclick=()=>{const it=stock[+el.dataset.i];if(S.gold<it.value)return toast('✦ kurang');S.gold-=it.value;bag.push(it);stock.splice(+el.dataset.i,1);toast(it.icon+' dibeli');save();render();smithBind()});
+ function smithBind(){document.querySelectorAll('.item').forEach(el=>el.onclick=()=>{const it=stock[+el.dataset.i];if(S.gold<it.value)return toast('✦ kurang');S.gold-=it.value;bag.push(it);stock.splice(+el.dataset.i,1);save();render();smithBind()});
+  $('buyPot').onclick=()=>{if(S.gold<25)return toast('✦ kurang');S.gold-=25;S.potions++;save();render();smithBind()};$('heal').onclick=()=>{if(S.gold<20)return toast('✦ kurang');S.gold-=20;P.hp=P.maxhp;P.mp=P.maxmp;save();render();smithBind()};$('closeBtn').onclick=closePanel}smithBind()}
+function charPanel(){const st=stats();showPanel(`<h2>◆ PENJAGA LENTERA · Lv ${P.level}</h2><div class="grid">
+ ${[['⚔ Damage',st.dmg],['◎ Crit',st.crit+'%'],['♥ Nyawa',P.maxhp],['🛡 Armor',st.armor],['✦ Resist',st.resist+'%'],['⚡ Haste',st.haste+'%'],['➤ Gerak','+'+st.speed+'%'],['☠ Kill',S.kills]].map(([k,v])=>`<div class="item"><b>${k}</b><small>${v}</small></div>`).join('')}</div>
+ <h3>Pasif</h3><small>${Object.entries(P.passives).map(([k,v])=>k+' Lv'+v).join(' · ')||'naik level untuk memilih'}</small><div class="row"><button id="closeBtn" class="ghost">✕ Tutup</button></div>`);$('closeBtn').onclick=closePanel}
+function levelPanel(){const opts=[['kuat','⚔','Kuat','+6 Damage'],['nyawa','♥','Bara Hidup','+35 Nyawa'],['kritis','◎','Mata Tajam','+6% Crit'],['cepat','⚡','Arus','+10% Haste'],['baja','🛡','Baja','+8 Armor']].sort(()=>Math.random()-.5).slice(0,3);
+ showPanel(`<h2>◆ LEVEL ${P.level}</h2><small>Pilih satu pasif</small><div class="choices">${opts.map(o=>`<button class="choice" data-k="${o[0]}"><span>${o[1]}</span><b>${o[2]}</b><br>${o[3]}</button>`).join('')}</div>`);
+ document.querySelectorAll('.choice').forEach(b=>b.onclick=()=>{P.passives[b.dataset.k]=(P.passives[b.dataset.k]||0)+1;refreshMax();closePanel();save()})}
+// ---------- Projection / render ----------
+const TW=64,TH=32;function iso(x,y){return{x:(x-y)*TW/2,y:(x+y)*TH/2}}
+function cam(){const p=iso(P.x,P.y);return{x:W/2-p.x,y:H/2-p.y+30}}
+function screenToWorld(sx,sy){const c=cam(),ix=sx-c.x,iy=sy-c.y;return{x:(ix/(TW/2)+iy/(TH/2))/2,y:(iy/(TH/2)-ix/(TW/2))/2}}
+function drawTile(x,y,c){const p=iso(x,y),a=cam();ctx.fillStyle=c;ctx.beginPath();ctx.moveTo(p.x+a.x,p.y+a.y-TH/2);ctx.lineTo(p.x+a.x+TW/2,p.y+a.y);ctx.lineTo(p.x+a.x,p.y+a.y+TH/2);ctx.lineTo(p.x+a.x-TW/2,p.y+a.y);ctx.closePath();ctx.fill()}
+function drawChar(x,y,color,scale=1,icon='',flash=false,boss=false){const p=iso(x,y),a=cam(),sx=p.x+a.x,sy=p.y+a.y,bob=Math.sin(S.time*7+x)*2*scale;
+ ctx.fillStyle='rgba(0,0,0,.42)';ctx.beginPath();ctx.ellipse(sx,sy+4,18*scale,7*scale,0,0,7);ctx.fill();
+ ctx.fillStyle=flash?'#fff':color;ctx.beginPath();ctx.moveTo(sx,sy-48*scale+bob);ctx.lineTo(sx+17*scale,sy-8*scale);ctx.lineTo(sx+8*scale,sy+3);ctx.lineTo(sx-10*scale,sy+3);ctx.lineTo(sx-18*scale,sy-10*scale);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#f2c99a';ctx.beginPath();ctx.arc(sx,sy-50*scale+bob,10*scale,0,7);ctx.fill();ctx.fillStyle=flash?'#fff':color;ctx.beginPath();ctx.arc(sx,sy-54*scale+bob,12*scale,Math.PI,0);ctx.fill();ctx.strokeStyle='#dfe6ff';ctx.lineWidth=3*scale;ctx.beginPath();ctx.moveTo(sx+14*scale,sy-30*scale+bob);ctx.lineTo(sx+27*scale,sy-48*scale+bob);ctx.stroke();ctx.fillStyle='#8a93c8';ctx.beginPath();ctx.ellipse(sx-16*scale,sy-26*scale+bob,8*scale,12*scale,0,0,7);ctx.fill();
+ ctx.fillStyle='#ffc45e';ctx.beginPath();ctx.arc(sx+15*scale,sy-28*scale+bob,5*scale,0,7);ctx.fill();
+ if(icon){ctx.font=`${boss?26:15}px system-ui`;ctx.textAlign='center';ctx.fillText(icon,sx,sy-66*scale+bob)}}
+function render(){ctx.fillStyle=S.zone==='town'?'#171735':'#0d0f22';ctx.fillRect(0,0,W,H);const a=cam();ctx.save();if(S.shake>0)ctx.translate(rnd(-4,4),rnd(-3,3));
+ for(let y=0;y<mapH;y++)for(let x=0;x<mapW;x++){const p=iso(x,y);if(p.x+a.x<-80||p.x+a.x>W+80||p.y+a.y<-80||p.y+a.y>H+80)continue;const wall=walls.has(key(x,y));
+  drawTile(x,y,wall?(S.zone==='town'?'#2b2f5e':'#24264d'):((x+y)%2?(S.zone==='town'?'#34305c':'#1d1f42'):(S.zone==='town'?'#2d2a52':'#191b38')));
+  if(wall){const sx=p.x+a.x,sy=p.y+a.y;ctx.fillStyle=S.zone==='town'?'#454a86':'#33365f';ctx.fillRect(sx-18,sy-22,36,22);ctx.fillStyle='rgba(255,196,94,.16)';ctx.fillRect(sx-18,sy-22,36,4)}}
+ // portal / NPC markers
+ const marks=S.zone==='town'?[{x:6,y:5,i:'⚒',n:'Pandai Besi'},{x:13,y:5,i:'📦',n:'Peti'},{x:18.4,y:9,i:'➤',n:'Dungeon'}]:[{x:1.6,y:1.6,i:'⌂',n:'Kota'}];
+ for(const m of marks){const p=iso(m.x,m.y);ctx.font='28px system-ui';ctx.textAlign='center';ctx.fillText(m.i,p.x+a.x,p.y+a.y-18);ctx.font='700 11px system-ui';ctx.fillStyle='#f4ead2';ctx.fillText(m.n,p.x+a.x,p.y+a.y+16)}
+ for(const d of decor){const p=iso(d.x,d.y),sx=p.x+a.x,sy=p.y+a.y;if(sx<-40||sx>W+40||sy<-40||sy>H+40)continue;ctx.font='20px system-ui';ctx.textAlign='center';ctx.globalAlpha=.85;ctx.fillText(d.t==='lamp'?'🏮':d.t==='tree'?'🌲':d.t==='bone'?'🦴':d.t==='grass'?'🌿':'🪨',sx,sy);ctx.globalAlpha=1}
+ for(const t of telegraphs){const p=iso(t.x,t.y);ctx.strokeStyle='#ff5a4e';ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(p.x+a.x,p.y+a.y,t.r*34,t.r*17,0,0,7);ctx.stroke();ctx.fillStyle='rgba(255,70,50,.16)';ctx.fill()}
+ for(const d of drops){const p=iso(d.x,d.y),bob=Math.sin(S.time*5+d.x)*3;ctx.font='24px system-ui';ctx.textAlign='center';ctx.fillText(d.gem?d.gem.icon:d.item.icon,p.x+a.x,p.y+a.y-12+bob);
+  ctx.font='800 10px system-ui';ctx.fillStyle=d.gem?'#7dffd4':({normal:'#eee',magic:'#7db4ff',rare:'#ffe36e',unique:'#ff9a3d'}[d.item.rarity]);ctx.fillText(d.gem?'PERMATA':d.item.rarity.toUpperCase(),p.x+a.x,p.y+a.y+8)}
+ const sorted=[...enemies.filter(e=>!e.dead).map(e=>({y:e.x+e.y,e})),{y:P.x+P.y,player:true}].sort((m,n)=>m.y-n.y);
+ for(const s of sorted){if(s.player){drawChar(P.x,P.y,'#3156a8',1.08,'',P.invuln>0&&Math.floor(S.time*16)%2===0);
+   const p=iso(P.x,P.y);ctx.strokeStyle='rgba(255,196,94,.75)';ctx.lineWidth=2;ctx.beginPath();ctx.ellipse(p.x+a.x,p.y+a.y+4,24,9,0,0,7);ctx.stroke();
+   if(P.shield>0){ctx.strokeStyle='rgba(125,255,212,.65)';ctx.beginPath();ctx.arc(p.x+a.x,p.y+a.y-28,38,0,7);ctx.stroke()}}
+  else{const e=s.e;drawChar(e.x,e.y,e.c,e.boss?1.75:e.elite?1.28:1,e.elite?e.icon:'',e.flash>0,e.boss);
+   const p=iso(e.x,e.y),w=e.boss?90:42;ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(p.x+a.x-w/2,p.y+a.y-(e.boss?112:76),w,5);ctx.fillStyle=e.elite?'#ffc45e':'#ff6b5e';ctx.fillRect(p.x+a.x-w/2,p.y+a.y-(e.boss?112:76),w*clamp(e.hp/e.maxhp,0,1),5);
+   if(e.elite){ctx.font='800 10px system-ui';ctx.textAlign='center';ctx.fillStyle='#ffe36e';ctx.fillText(e.n+' · '+e.af,p.x+a.x,p.y+a.y-(e.boss?118:82))}}}
+ for(const pr of projectiles){const p=iso(pr.x,pr.y);ctx.fillStyle='#c99aff';ctx.beginPath();ctx.arc(p.x+a.x,p.y+a.y-28,7,0,7);ctx.fill()}
+ for(const pt of particles){const p=iso(pt.x,pt.y);ctx.globalAlpha=1-pt.t/pt.life;ctx.fillStyle=pt.c;ctx.fillRect(p.x+a.x-3,p.y+a.y-28,6,6);ctx.globalAlpha=1}
+ ctx.font='900 16px system-ui';ctx.textAlign='center';for(const f of floaters){const p=iso(f.x,f.y);ctx.globalAlpha=1-f.t/.9;ctx.fillStyle=f.c;ctx.fillText(f.text,p.x+a.x,p.y+a.y-58-f.t*34);ctx.globalAlpha=1}
+ ctx.restore();
+ // vignette
+ const g=ctx.createRadialGradient(W/2,H/2,H*.35,W/2,H/2,H*.85);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.5)');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ drawMinimap();updateHUD()}
+function drawMinimap(){const m=$('minimap'),c=m.getContext('2d');c.clearRect(0,0,112,84);const sx=112/mapW,sy=84/mapH;for(let y=0;y<mapH;y++)for(let x=0;x<mapW;x++)if(!walls.has(key(x,y))){c.fillStyle='rgba(160,170,255,.35)';c.fillRect(x*sx,y*sy,sx,sy)}
+ c.fillStyle='#ffc45e';c.beginPath();c.arc(P.x*sx,P.y*sy,4,0,7);c.fill();const boss=enemies.find(e=>e.boss&&!e.dead);if(boss){c.fillStyle='#ff5a4e';c.beginPath();c.arc(boss.x*sx,boss.y*sy,4,0,7);c.fill()}}
+function updateHUD(){$('gold').textContent='✦ '+S.gold;$('lvl').textContent='Lv '+P.level;$('hpfill').style.height=clamp(P.hp/P.maxhp*100,0,100)+'%';$('mpfill').style.height=clamp(P.mp/P.maxmp*100,0,100)+'%';
+ $('hptext').textContent=Math.ceil(P.hp);$('mptext').textContent=Math.floor(P.mp);$('xpfill').style.width=(P.xp/P.xpNext*100)+'%';$('potions').textContent=S.potions;
+ document.querySelectorAll('#actions button').forEach(b=>{const a=b.dataset.act;if(a.startsWith('skill')){const cd=P.cds[a];b.querySelector('i').textContent=cd>0?cd.toFixed(0):'';b.style.opacity=cd>0?.45:1}});
+ const t=interactTarget(),ib=$('interactBtn');ib.classList.toggle('hidden',!t);if(t)ib.textContent=t.label;
+ const boss=enemies.find(e=>e.boss&&!e.dead);if(boss&&dist(P,boss)<9){$('bossbar').classList.remove('hidden');$('bossfill').style.width=clamp(boss.hp/boss.maxhp*100,0,100)+'%'}else if(!boss)$('bossbar').classList.add('hidden')}
+// ---------- Update ----------
+function moveEntity(e,dx,dy,dt){const nx=e.x+dx*dt,ny=e.y+dy*dt;if(!solid(nx,e.y))e.x=nx;if(!solid(e.x,ny))e.y=ny}
+function update(dt){if(!S.started)return;S.time+=dt;if(S.hitstop>0){S.hitstop-=dt;return}S.shake=Math.max(0,S.shake-dt);
+ P.atkCd=Math.max(0,P.atkCd-dt);P.invuln=Math.max(0,P.invuln-dt);for(const k in P.cds)P.cds[k]=Math.max(0,P.cds[k]-dt);P.mp=clamp(P.mp+dt*4.5,0,P.maxmp);P.hp=clamp(P.hp+dt*.7,0,P.maxhp);
+ let mx=(keys.d?1:0)-(keys.a?1:0),my=(keys.s?1:0)-(keys.w?1:0);
+ if(joy.x||joy.y){mx=joy.x+joy.y;my=joy.y-joy.x} // screen joystick -> iso world
+ if(P.moveTarget&&!mx&&!my){const dx=P.moveTarget.x-P.x,dy=P.moveTarget.y-P.y;if(Math.hypot(dx,dy)<.25)P.moveTarget=null;else{mx=dx;my=dy}}
+ const m=Math.hypot(mx,my);if(m>.1){mx/=m;my/=m;P.face={x:mx,y:my};const sp=4.3*(1+stats().speed/100);moveEntity(P,mx*sp,my*sp,dt)}
+ if(S.zone==='town'&&P.x>18.2&&Math.abs(P.y-9)<1.6)buildDungeon();
+ for(const e of enemies){if(e.dead)continue;e.flash=Math.max(0,e.flash-dt);e.cd-=dt;const d=dist(P,e);
+  if(d<9&&d>(e.ranged?3.4:.85)){moveEntity(e,(P.x-e.x)/d*e.sp,(P.y-e.y)/d*e.sp,dt)}
+  if(e.ranged&&d<6&&e.cd<=0){e.cd=2.2;projectiles.push({x:e.x,y:e.y,vx:(P.x-e.x)/d*4.2,vy:(P.y-e.y)/d*4.2,dmg:e.dmg,t:0})}
+  else if(!e.ranged&&d<1.05&&e.cd<=0){e.cd=e.boss?1.1:1.35;damagePlayer(e.dmg)}
+  if(e.boss){e.phase=e.hp<e.maxhp*.5?2:1;e.special-=dt;if(e.special<=0&&d<8){e.special=e.phase===2?3.2:4.5;telegraphs.push({x:P.x,y:P.y,r:e.phase===2?2.3:1.8,t:0,dur:1.05,dmg:34});toast('♛ Lingkaran abu — menjauh!')}}}
+ enemies=enemies.filter(e=>!e.dead);
+ for(const pr of projectiles){pr.t+=dt;pr.x+=pr.vx*dt;pr.y+=pr.vy*dt;if(dist(P,pr)<.55){damagePlayer(pr.dmg);pr.t=9}if(solid(pr.x,pr.y))pr.t=9}projectiles=projectiles.filter(p=>p.t<3);
+ for(const t of telegraphs){t.t+=dt;if(t.t>=t.dur&&!t.done){t.done=true;burst(t.x,t.y,'#ff8a4e',34);S.shake=.3;if(dist(P,t)<t.r)damagePlayer(t.dmg)}}telegraphs=telegraphs.filter(t=>t.t<t.dur+.15);
+ for(const p of particles){p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt}particles=particles.filter(p=>p.t<p.life);
+ for(const f of floaters)f.t+=dt;floaters=floaters.filter(f=>f.t<.9)}
+let last=performance.now();function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;update(dt);render();requestAnimationFrame(loop)}
+// ---------- Save ----------
+function save(){try{localStorage.setItem('abu-lentera-v1',JSON.stringify({gold:S.gold,potions:S.potions,kills:S.kills,level:P.level,xp:P.xp,xpNext:P.xpNext,passives:P.passives,equip,bag,stash}))}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem('abu-lentera-v1'));if(!d)return;Object.assign(S,{gold:d.gold??40,potions:d.potions??3,kills:d.kills||0});Object.assign(P,{level:d.level||1,xp:d.xp||0,xpNext:d.xpNext||60,passives:d.passives||{}});equip=d.equip||equip;bag=d.bag||[];stash=d.stash||[]}catch(e){}}
+load();refreshMax();P.hp=P.maxhp;P.mp=P.maxmp;buildTown();
+$('startBtn').onclick=()=>{$('title').style.display='none';S.started=true;toast('⚒ Bicara pandai besi, lalu gerbang timur')};
+requestAnimationFrame(loop);
+if(typeof module!=='undefined')module.exports={rollItem,itemPower,SLOTS,AFFIX};
